@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spiral Wave Grid</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #1a1a1a;
+            overflow: hidden;
+        }
+    </style>
+</head>
+<body>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const G = 33;
+const RECT_W = 0.30;
+const CROSS_ARM   = 0.12;
+const CROSS_THICK = 0.038;
+
+const CENTER_X = 16;
+const CENTER_Y = 16;
+// 使用棋盘距离生成「方形水滴」而不是圆：最大半径 16 覆盖整个画面
+const R_MAX = 16;
+const BAND_WIDTH = 3.8;
+const T_CYCLE = 2.4;
+
+const PALETTE = [
+    '#D64077','#0E918C','#F0A5A0',
+    '#8DAD6A','#1E3A5F','#B03058','#1B6878'
+].map(c => new THREE.Color(c));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#edeae5');
+
+const pad = 1.2;
+const cam = new THREE.OrthographicCamera(
+    -pad, G-1+pad, G-1+pad, -pad, -1, 10);
+cam.position.z = 5;
+
+const sz = Math.min(window.innerWidth, window.innerHeight);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(sz, sz);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+function mkCross() {
+    const s = CROSS_ARM, t = CROSS_THICK / 2;
+    const sh = new THREE.Shape();
+    sh.moveTo(-t,-s); sh.lineTo(t,-s); sh.lineTo(t,-t);
+    sh.lineTo(s,-t);  sh.lineTo(s,t);  sh.lineTo(t,t);
+    sh.lineTo(t,s);   sh.lineTo(-t,s); sh.lineTo(-t,t);
+    sh.lineTo(-s,t);  sh.lineTo(-s,-t);sh.lineTo(-t,-t);
+    sh.closePath();
+    return new THREE.ShapeGeometry(sh);
+}
+
+const crossMesh = new THREE.InstancedMesh(
+    mkCross(), new THREE.MeshBasicMaterial({ color:'#bfb8b0' }), G*G);
+const dm = new THREE.Object3D();
+let idx = 0;
+for (let y = 0; y < G; y++)
+    for (let x = 0; x < G; x++) {
+        dm.position.set(x, y, 0); dm.updateMatrix();
+        crossMesh.setMatrixAt(idx++, dm.matrix);
+    }
+crossMesh.instanceMatrix.needsUpdate = true;
+scene.add(crossMesh);
+
+function smooth01(v) {
+    const x = Math.max(0, Math.min(1, v));
+    return x * x * (3 - 2 * x);
+}
+
+function distFromCenter(x, y) {
+    // 棋盘距离：生成截图里那种「层层方环」的水滴边界
+    return Math.max(Math.abs(x - CENTER_X), Math.abs(y - CENTER_Y));
+}
+
+// 主水滴波形：0 和 1 处长度为 0，中间拉到最大，再缩回 0
+function mainPulse(phase01) {
+    const p = Math.max(0, Math.min(1, phase01));
+    let stretch;
+    if (p < 0.12) stretch = smooth01(p / 0.12);
+    else if (p < 0.78) stretch = 1.0;
+    else stretch = smooth01(1 - (p - 0.78) / 0.22);
+    const maxL = 1.15;
+    const len = maxL * stretch;
+    const shift = len * 0.45;
+    return { len, wid: RECT_W, shift };
+}
+
+// 背景轻微呼吸：始终有一个小长度，但缓慢拉伸回缩
+function backgroundPulse(phase01) {
+    const p = Math.max(0, Math.min(1, phase01));
+    const s = 0.3 + 0.7 * Math.sin(Math.PI * p); // 0.3→1→0.3
+    const maxL = 0.45;
+    const len = maxL * s;
+    return { len, wid: RECT_W, shift: 0 };
+}
+
+const nodes = [];
+for (let y = 0; y < G; y++)
+    for (let x = 0; x < G; x++) {
+        const d = distFromCenter(x, y);
+        const dx = x - CENTER_X;
+        const dy = y - CENTER_Y;
+        const barH = Math.abs(dx) > Math.abs(dy);
+        const norm = d < 0.01 ? 1 : d;
+        const dirX = dx / norm;
+        const dirY = dy / norm;
+        nodes.push({ x, y, dist: d, barH, dirX, dirY });
+    }
+
+const rectGeo = new THREE.PlaneGeometry(1, 1);
+const rectMat = new THREE.MeshBasicMaterial();
+const rectMesh = new THREE.InstancedMesh(rectGeo, rectMat, nodes.length);
+rectMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+for (let i = 0; i < nodes.length; i++) {
+    rectMesh.setColorAt(i, PALETTE[0]);
+    dm.position.set(-999, -999, 0); dm.updateMatrix();
+    rectMesh.setMatrixAt(i, dm.matrix);
+}
+scene.add(rectMesh);
+
+const clock = new THREE.Clock();
+const TIME_OFFSET = 0.6;
+
+function setRect(cx, cy, horiz, len, wid) {
+    dm.position.set(cx, cy, 0.1);
+    dm.rotation.set(0, 0, 0);
+    const show = len > 0.01;
+    dm.scale.set(show ? (horiz ? len : wid) : 0, show ? (horiz ? wid : len) : 0, 1);
+    dm.updateMatrix();
+}
+
+function tick() {
+    requestAnimationFrame(tick);
+    const t = clock.getElapsedTime() + TIME_OFFSET;
+
+    const cycle = (t / T_CYCLE) % 1;
+    const R = R_MAX * smooth01(cycle);
+
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const d = n.dist;
+
+        const inWave = d >= R - BAND_WIDTH && d <= R;
+        const phase = inWave ? (d - (R - BAND_WIDTH)) / BAND_WIDTH : 0;
+
+        // 背景轻微呼吸（所有十字一直在动）
+        const bgPhase = (t / (T_CYCLE * 1.4) + d * 0.23) % 1;
+        const bg = backgroundPulse(bgPhase);
+
+        let len = bg.len;
+        let shiftV = 0;
+        let wid = bg.wid;
+
+        // 主水滴波：路过这一圈时，强烈拉伸并沿径向前伸，然后消失
+        if (inWave) {
+            const shape = mainPulse(phase);
+            len = Math.max(len, shape.len);
+            shiftV = shape.shift;
+            wid = shape.wid;
+        }
+
+        const cx = n.x + n.dirX * shiftV;
+        const cy = n.y + n.dirY * shiftV;
+
+        const ci = (Math.floor(d * 2) + Math.floor(t * 1.5)) % PALETTE.length;
+        rectMesh.setColorAt(i, PALETTE[ci]);
+        setRect(cx, cy, n.barH, len, wid);
+        rectMesh.setMatrixAt(i, dm.matrix);
+    }
+
+    rectMesh.instanceColor.needsUpdate = true;
+    rectMesh.instanceMatrix.needsUpdate = true;
+    renderer.render(scene, cam);
+}
+
+tick();
+
+window.addEventListener('resize', () => {
+    const s = Math.min(window.innerWidth, window.innerHeight);
+    renderer.setSize(s, s);
+});
+</script>
+</body>
+</html>
